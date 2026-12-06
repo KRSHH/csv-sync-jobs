@@ -48,6 +48,7 @@ jobs:
         env:
           URL_B: ${{ secrets.URL_B }}
           HF_BUCKET_B: ${{ secrets.HF_BUCKET_B }}
+          CA_EXTRA_B: ${{ secrets.CA_EXTRA_B }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python3 -u job_b.py \
@@ -62,6 +63,7 @@ jobs:
         env:
           URL_B: ${{ secrets.URL_B }}
           HF_BUCKET_B: ${{ secrets.HF_BUCKET_B }}
+          CA_EXTRA_B: ${{ secrets.CA_EXTRA_B }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python3 -u job_b.py \

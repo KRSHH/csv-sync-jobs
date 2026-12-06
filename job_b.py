@@ -26,6 +26,7 @@ import json
 import os
 import random
 import re
+import ssl
 import subprocess
 import sys
 import time
@@ -248,12 +249,30 @@ class Stats:
 # --------------------------------------------------------------------------- #
 # fetcher
 # --------------------------------------------------------------------------- #
+def ssl_settings() -> Any:
+    """Return ``True`` for the default store, or a context with an extra chain cert.
+
+    Some public endpoints serve an incomplete chain, so the server's own
+    intermediate is supplied out of band through ``CA_EXTRA_B``. Verification
+    stays on: the extra cert only completes the path to the system roots.
+    """
+    extra = os.environ.get("CA_EXTRA_B", "").strip()
+    if not extra:
+        return True
+    path = Path("/tmp/extra_chain.pem")
+    path.write_text(extra if extra.endswith("\n") else extra + "\n")
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=str(path))
+    return context
+
+
 class Fetcher:
     def __init__(self, url: str, workers: int, timeout: float):
         self.url = url
         self.workers = workers
         self.timeout = timeout
         self.pace = Pace()
+        self.verify = ssl_settings()
         self.stats = Stats(started=time.time())
         self.stop = False
         self.deadline = 0.0
@@ -318,7 +337,8 @@ class Fetcher:
             keepalive_expiry=30,
         )
         self.client = httpx.AsyncClient(
-            timeout=httpx.Timeout(self.timeout), limits=limits, follow_redirects=True, http2=False
+            timeout=httpx.Timeout(self.timeout), limits=limits, follow_redirects=True,
+            http2=False, verify=self.verify,
         )
         self.deadline = time.time() + max_runtime
 
@@ -448,7 +468,8 @@ def main() -> int:
     if args.smoke:
         async def smoke() -> None:
             fetcher.client = httpx.AsyncClient(
-                timeout=httpx.Timeout(60.0), follow_redirects=True, http2=False
+                timeout=httpx.Timeout(60.0), follow_redirects=True, http2=False,
+                verify=fetcher.verify,
             )
             for item_id in [i for shard in shards for i in shard][: args.smoke]:
                 row = await fetcher.one(item_id)
