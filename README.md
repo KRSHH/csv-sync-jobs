@@ -17,6 +17,13 @@ Sweeps `1..max_id`, `POST {"projectId": id}` per request, and stores the full re
 object (`payload`, JSON text) plus a few lifted scalars (registration number, dates,
 state, fees, units). Rows are zstd Parquet, 2500 ids per file, `b_s<slice>_<shard>.parquet`.
 
+**`job_c.py`** — URL-batch binary fetcher and bundler.
+Reads a gzipped `id \t url \t opts` manifest from object storage, fetches one file per
+record (GET, or POST with an optional scraped session token), verifies magic bytes, and
+packs 150 files or 100 MB into an uncompressed `.tar` plus a sha256 sidecar. Bundles are
+named `c_s<slice>_<bundle>.tar` / `.json`, uploaded immediately, and removed locally.
+Resume is sidecar-driven: every id already present in an uploaded sidecar is skipped.
+
 ## Behaviour shared by both
 
 - **Resumable.** A shard is written to `.tmp`, renamed, uploaded, then deleted locally.
@@ -34,5 +41,8 @@ state, fees, units). Rows are zstd Parquet, 2500 ids per file, `b_s<slice>_<shar
 
 `.github/workflows/job_a.yml` (16 slices) and `job_b.yml` (4 slices): `ubuntu-24.04-arm`,
 `timeout-minutes: 330`, `fail-fast: false`, one run per dispatch, state in the bucket.
+
+`job_c.yml` runs 20 slices on `ubuntu-24.04-arm` over the URL manifest, with
+`slice_start` / `slice_count` so a single runner can be exercised before a full wave.
 
 Dispatch with `smoke: 3` for a parse-only check that prints samples and uploads nothing.

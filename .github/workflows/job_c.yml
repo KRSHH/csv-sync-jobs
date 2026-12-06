@@ -1,0 +1,93 @@
+name: Batch C
+
+on:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: "Fetch N items per slice into the _smoke prefix (0 = full run)"
+        required: false
+        default: "0"
+      bundle_items:
+        description: "Files per tar bundle"
+        required: false
+        default: "150"
+      workers:
+        description: "Concurrent requests per runner"
+        required: false
+        default: "8"
+      slice_start:
+        description: "First slice index"
+        required: false
+        default: "0"
+      slice_count:
+        description: "Number of slices to start"
+        required: false
+        default: "20"
+
+concurrency:
+  group: batch-c
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      slices: ${{ steps.plan.outputs.slices }}
+    steps:
+      - id: plan
+        env:
+          START: ${{ inputs.slice_start }}
+          COUNT: ${{ inputs.slice_count }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          start = int(os.environ["START"])
+          count = int(os.environ["COUNT"])
+          print("slices=" + json.dumps(list(range(start, start + count))))
+          PY
+
+  sync:
+    name: slice-${{ matrix.slice }}
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.prepare.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx
+
+      - name: Fetch items
+        env:
+          QUEUE_C: ${{ secrets.QUEUE_C }}
+          HF_BUCKET_C: ${{ secrets.HF_BUCKET_C }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SMOKE: ${{ inputs.smoke }}
+          BUNDLE_ITEMS: ${{ inputs.bundle_items }}
+          WORKERS: ${{ inputs.workers }}
+        run: |
+          if [ "$SMOKE" = "0" ]; then
+            python3 -u job_c.py \
+              --slice-idx ${{ matrix.slice }} \
+              --total-slices 20 \
+              --bundle-items "$BUNDLE_ITEMS" \
+              --workers "$WORKERS" \
+              --max-runtime-sec 19000
+          else
+            python3 -u job_c.py \
+              --slice-idx ${{ matrix.slice }} \
+              --total-slices 20 \
+              --bundle-items "$BUNDLE_ITEMS" \
+              --workers "$WORKERS" \
+              --smoke "$SMOKE"
+          fi
