@@ -27,9 +27,11 @@ Resume: the bucket is listed on start and every finished block is skipped.
 One row per (item, person), plus a single row with a null person for items that
 yield nobody, so every item in the range is accounted for.
 
-Throttling: the host answers a burst with 429, which is handled by halving the
-request rate and retrying the same item with exponential backoff. A 403/451
-streak stops the run cleanly; finished shards stay valid and a rerun resumes.
+Throttling: the host answers a burst with 429. There is deliberately no global
+rate gate: the host's own token bucket is the ceiling, and each rejected item is
+retried with jittered exponential backoff while the other workers keep the pipe
+full. A 403/451 streak stops the run cleanly; finished shards stay valid and a
+rerun resumes where it left off.
 """
 from __future__ import annotations
 
@@ -289,37 +291,6 @@ def parse_page(body: str) -> tuple[str, list[dict[str, str]]]:
 # --------------------------------------------------------------------------- #
 # rate control
 # --------------------------------------------------------------------------- #
-class Pace:
-    """Full speed until the host pushes back, then multiplicative backoff."""
-
-    def __init__(self) -> None:
-        self.rps = 0.0
-        self.next_at = 0.0
-        self.clean = 0
-
-    def punish(self) -> None:
-        self.rps = max(0.5, (self.rps or 12.0) * 0.5)
-        self.clean = 0
-
-    def reward(self) -> None:
-        self.clean += 1
-        if self.rps and self.clean >= 250:
-            self.clean = 0
-            self.rps *= 1.15
-            if self.rps >= 20:
-                self.rps = 0.0
-
-    async def wait(self) -> None:
-        if not self.rps:
-            return
-        now = time.monotonic()
-        slot = max(now, self.next_at)
-        self.next_at = slot + 1.0 / self.rps
-        delay = slot - now
-        if delay > 0:
-            await asyncio.sleep(delay)
-
-
 @dataclass
 class Stats:
     items: int = 0
@@ -344,7 +315,6 @@ class Worker:
         self.base = base.rstrip("/")
         self.workers = workers
         self.timeout = timeout
-        self.pace = Pace()
         self.stats = Stats()
         self.stop = False
         self.blocked_streak = 0
@@ -369,14 +339,12 @@ class Worker:
         for attempt in range(5):
             if time.time() >= self.deadline:
                 raise Stop()
-            await self.pace.wait()
             try:
                 response = await self.client.get(url, headers=self.headers())
                 code = response.status_code
                 self.stats.bytes += len(response.content)
                 if code in (408, 425, 429, 500, 502, 503, 504):
                     self.stats.throttles += 1
-                    self.pace.punish()
                     await asyncio.sleep(backoff + random.random())
                     backoff = min(20.0, backoff * 1.7)
                     last = f"http {code}"
@@ -398,7 +366,6 @@ class Worker:
                     await asyncio.sleep(backoff + random.random())
                     backoff = min(20.0, backoff * 1.7)
                     continue
-                self.pace.reward()
                 return code, response.text
             except Stop:
                 raise
