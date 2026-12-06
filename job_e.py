@@ -250,10 +250,11 @@ class Worker:
         url = f"{self.base}/{item_id}"
         backoff = 1.2
         last = "unknown"
-        for attempt in range(4):
+        for attempt in range(1, 5):
             if time.time() >= self.deadline:
                 raise Stop()
             await self.pace.wait()
+            started = time.monotonic()
             try:
                 response = await self.client.get(
                     url,
@@ -268,6 +269,11 @@ class Worker:
                 if code in (408, 425, 429, 500, 502, 503, 504):
                     self.stats.throttles += 1
                     self.pace.punish()
+                    print(
+                        f"[{TAG}] id={item_id} attempt={attempt} http={code} "
+                        f"in {time.monotonic()-started:.1f}s -> backoff",
+                        flush=True,
+                    )
                     await asyncio.sleep(backoff + random.random())
                     backoff = min(20.0, backoff * 1.8)
                     last = f"http {code}"
@@ -275,6 +281,11 @@ class Worker:
                 if code in (401, 403, 407, 451):
                     self.blocked_streak += 1
                     self.stats.blocked += 1
+                    print(
+                        f"[{TAG}] id={item_id} attempt={attempt} http={code} "
+                        f"in {time.monotonic()-started:.1f}s -> refused",
+                        flush=True,
+                    )
                     if self.blocked_streak >= 8:
                         raise Stop()
                     await asyncio.sleep(backoff + random.random())
@@ -302,6 +313,11 @@ class Worker:
                 raise
             except Exception as exc:
                 last = type(exc).__name__
+                print(
+                    f"[{TAG}] id={item_id} attempt={attempt} {last} "
+                    f"in {time.monotonic()-started:.1f}s",
+                    flush=True,
+                )
                 await asyncio.sleep(backoff + random.random())
                 backoff = min(20.0, backoff * 1.8)
         self.stats.failed += 1
@@ -313,9 +329,11 @@ class Worker:
             max_keepalive_connections=self.workers,
             keepalive_expiry=30,
         )
+        # IPv4 only: the host publishes an unreachable AAAA, and a stalled AAAA
+        # attempt costs a full timeout per request before IPv4 is even tried.
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(self.timeout),
-            limits=limits,
+            transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0", limits=limits),
             follow_redirects=True,
             http2=False,
         )
@@ -409,7 +427,11 @@ def plan(total: int, start: int, end: int, shard: int, slices: int, index: int) 
 
 async def smoke(base: str, args: argparse.Namespace) -> int:
     worker = Worker(base, 1, args.timeout)
-    worker.client = httpx.AsyncClient(timeout=httpx.Timeout(args.timeout), follow_redirects=True)
+    worker.client = httpx.AsyncClient(
+        timeout=httpx.Timeout(args.timeout),
+        transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"),
+        follow_redirects=True,
+    )
     worker.deadline = time.time() + 600
     blocks = plan(args.end_id or 100_000, args.start_id or 1, args.end_id or 100_000,
                   1, 1, 0)
@@ -418,8 +440,17 @@ async def smoke(base: str, args: argparse.Namespace) -> int:
         picks.extend(ids)
     picks = picks[: args.smoke]
     filled = 0
+    misses = 0
     for item_id in picks:
         row = await worker.fetch(item_id)
+        if row["record_status"].startswith("error") or row["http_status"] == 0:
+            misses += 1
+            if filled == 0 and misses >= 3:
+                print(f"[{TAG}] smoke: three unreachable ids in a row, stopping early",
+                      flush=True)
+                break
+        else:
+            misses = 0
         if row["record_status"] == "ok":
             filled += 1
             print(
@@ -457,6 +488,9 @@ def main() -> int:
     args = parser.parse_args()
 
     TAG = f"e{args.slice_idx:02d}"
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        if not os.environ.get(name, "").strip():
+            os.environ.pop(name, None)
     base = os.environ["URL_E"].strip()
     bucket = os.environ["HF_BUCKET_E"].strip()
 

@@ -81,6 +81,7 @@ jobs:
           URL_F: ${{ secrets.URL_F }}
           HF_BUCKET_F: ${{ secrets.HF_BUCKET_F }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HTTPS_PROXY: ${{ secrets.PROXY_F }}
         run: |
           python3 -u job_f.py \
             --slice-idx 0 \
@@ -88,7 +89,7 @@ jobs:
             --max-pages "${{ inputs.max_pages }}" \
             --start-page "${{ inputs.start_page }}" \
             --workers "${{ inputs.workers }}" \
-            --smoke 1
+            --timeout 15 --smoke 1
 
       - name: Run block set
         if: inputs.smoke == '0'
@@ -96,6 +97,7 @@ jobs:
           URL_F: ${{ secrets.URL_F }}
           HF_BUCKET_F: ${{ secrets.HF_BUCKET_F }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HTTPS_PROXY: ${{ secrets.PROXY_F }}
         run: |
           python3 -u job_f.py \
             --slice-idx ${{ matrix.slice }} \
