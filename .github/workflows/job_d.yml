@@ -22,9 +22,13 @@ on:
       workers:
         description: "Concurrent requests per runner"
         required: false
-        default: "32"
+        default: "10"
       smoke:
         description: "One runner, parse N items, upload nothing (0 = full run)"
+        required: false
+        default: "0"
+      repair:
+        description: "Re-fetch up to N items already stored as errors (0 = off)"
         required: false
         default: "0"
       runtime_sec:
@@ -90,8 +94,24 @@ jobs:
             --workers "${{ inputs.workers }}" \
             --smoke "$SMOKE"
 
+      - name: Repair error rows
+        if: inputs.smoke == '0' && inputs.repair != '0'
+        env:
+          URL_D: ${{ secrets.URL_D }}
+          QUEUE_D: ${{ secrets.QUEUE_D }}
+          HF_BUCKET_D: ${{ secrets.HF_BUCKET_D }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_d.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices ${{ inputs.slices }} \
+            --shard-items 200 \
+            --workers ${{ inputs.workers }} \
+            --max-runtime-sec ${{ inputs.runtime_sec }} \
+            --repair ${{ inputs.repair }}
+
       - name: Run block set
-        if: inputs.smoke == '0'
+        if: inputs.smoke == '0' && inputs.repair == '0'
         env:
           URL_D: ${{ secrets.URL_D }}
           QUEUE_D: ${{ secrets.QUEUE_D }}

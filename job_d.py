@@ -339,7 +339,7 @@ class Worker:
         url = f"{self.base}/{item_id}"
         last = "unknown"
         backoff = 1.5
-        for attempt in range(5):
+        for attempt in range(7):
             if time.time() >= self.deadline:
                 raise Stop()
             try:
@@ -349,8 +349,8 @@ class Worker:
                 self.stats.bytes += len(response.content)
                 if code in (408, 425, 429, 500, 502, 503, 504):
                     self.stats.throttles += 1
-                    await asyncio.sleep(backoff + random.random())
-                    backoff = min(20.0, backoff * 1.7)
+                    await asyncio.sleep(backoff * 0.5 + random.random())
+                    backoff = min(20.0, backoff * 1.45)
                     last = f"http {code}"
                     continue
                 if code in (401, 403, 407, 451):
@@ -358,8 +358,8 @@ class Worker:
                     self.stats.blocked += 1
                     if self.blocked_streak >= 8:
                         raise Stop()
-                    await asyncio.sleep(backoff + random.random())
-                    backoff = min(20.0, backoff * 1.7)
+                    await asyncio.sleep(backoff * 0.5 + random.random())
+                    backoff = min(20.0, backoff * 1.45)
                     last = f"http {code}"
                     continue
                 self.blocked_streak = 0
@@ -367,8 +367,8 @@ class Worker:
                     return 404, ""
                 if code >= 400:
                     last = f"http {code}"
-                    await asyncio.sleep(backoff + random.random())
-                    backoff = min(20.0, backoff * 1.7)
+                    await asyncio.sleep(backoff * 0.5 + random.random())
+                    backoff = min(20.0, backoff * 1.45)
                     continue
                 return code, response.text
             except Stop:
@@ -555,10 +555,96 @@ def plan(
     for block in range(first, last + 1):
         if block % slices != index:
             continue
-        lo = block * shard
-        hi = min(total, lo + shard)
         out.append((block, None))
     return out
+
+
+# --------------------------------------------------------------------------- #
+# repair: re-fetch items that a previous pass stored with an error status
+# --------------------------------------------------------------------------- #
+def error_ids(bucket: str, limit: int, per_slice: int, index: int) -> list[str]:
+    result = hf("buckets", "list", bucket.rstrip("/"), "--format", "quiet")
+    if result.returncode != 0:
+        raise RuntimeError("list_failed")
+    names = sorted(
+        Path(line.strip()).name
+        for line in result.stdout.splitlines()
+        if re.fullmatch(r"d_b\d{6}\.parquet", Path(line.strip()).name)
+    )
+    names = [name for position, name in enumerate(names) if position % per_slice == index]
+    found: list[str] = []
+    for name in reversed(names):
+        local = Path("/tmp") / f"repair_{name}"
+        if hf("buckets", "cp", f"{bucket.rstrip('/')}/{name}", str(local)).returncode != 0:
+            continue
+        try:
+            table = pq.read_table(local, columns=["item_id", "item_status"])
+            found.extend(
+                row["item_id"]
+                for row in table.to_pylist()
+                if row["item_status"] == "error" and row["item_id"]
+            )
+        except Exception:
+            pass
+        finally:
+            local.unlink(missing_ok=True)
+        if len(found) >= limit:
+            break
+    return found[:limit]
+
+
+async def repair(base: str, bucket: str, args: argparse.Namespace) -> int:
+    ids = error_ids(bucket, args.repair, args.total_slices, args.slice_idx)
+    print(f"[{TAG}] repair candidates={len(ids)}", flush=True)
+    if not ids:
+        return 0
+    worker = Worker(base, args.workers, args.timeout)
+    worker.client = httpx.AsyncClient(
+        timeout=httpx.Timeout(args.timeout),
+        limits=httpx.Limits(
+            max_connections=args.workers + 8, max_keepalive_connections=args.workers
+        ),
+        follow_redirects=True,
+        http2=False,
+    )
+    worker.deadline = time.time() + args.max_runtime_sec
+    chunks = [ids[i : i + args.shard_items] for i in range(0, len(ids), args.shard_items)]
+    index = 0
+    try:
+        for chunk in chunks:
+            if worker.stop or time.time() >= worker.deadline:
+                break
+            tasks = [asyncio.create_task(worker.one(item_id, -99)) for item_id in chunk]
+            rows: list[dict[str, Any]] = []
+            try:
+                for coro in asyncio.as_completed(tasks):
+                    rows.extend(await coro)
+            except Stop:
+                worker.stop = True
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if worker.stop or not rows:
+                continue
+            name = f"d_r{index:05d}.parquet"
+            path = Path("/tmp") / name
+            tmp = path.with_suffix(".parquet.tmp")
+            pq.write_table(pa.Table.from_pylist(rows, schema=SCHEMA), tmp,
+                           compression="zstd", compression_level=6)
+            os.replace(tmp, path)
+            upload(path, bucket)
+            path.unlink(missing_ok=True)
+            index += 1
+            print(
+                f"[{TAG}] {name} items={len(chunk)} rows={len(rows)} "
+                f"recovered={sum(1 for row in rows if row['item_status'] == 'ok')}",
+                flush=True,
+            )
+    finally:
+        await worker.client.aclose()
+    print(f"[{TAG}] repair done files={index} candidates={len(ids)}", flush=True)
+    return 0
 
 
 def main() -> int:
@@ -574,12 +660,18 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--max-runtime-sec", type=int, default=19_000)
     parser.add_argument("--smoke", type=int, default=0, help="parse N items, print, upload nothing")
+    parser.add_argument("--repair", type=int, default=0,
+                        help="re-fetch up to N items already stored as errors, then exit")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
     TAG = f"d{args.slice_idx:02d}"
     base = os.environ["URL_D"].strip()
     bucket = os.environ["HF_BUCKET_D"].strip()
+
+    if args.repair:
+        return asyncio.run(repair(base, bucket, args))
+
     queue = load_queue(os.environ["QUEUE_D"].strip())
     total = len(queue)
     end = args.end_idx if args.end_idx > 0 else total
