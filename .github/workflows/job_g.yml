@@ -35,20 +35,23 @@ concurrency:
 jobs:
   spine:
     name: spine
-    if: inputs.spine_pages != '-1'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        if: inputs.spine_pages != '-1'
 
       - uses: actions/setup-python@v5
+        if: inputs.spine_pages != '-1'
         with:
           python-version: "3.12"
 
       - name: Install deps
+        if: inputs.spine_pages != '-1'
         run: pip install -q "huggingface_hub[cli]" httpx pyarrow cryptography
 
       - name: Enumerate register
+        if: inputs.spine_pages != '-1'
         env:
           URL_G: ${{ secrets.URL_G }}
           PATH_G_SYSID: ${{ secrets.PATH_G_SYSID }}
@@ -71,8 +74,6 @@ jobs:
 
   prepare:
     name: plan
-    needs: spine
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
@@ -92,7 +93,7 @@ jobs:
 
   sync:
     name: slice-${{ matrix.slice }}
-    needs: prepare
+    needs: [prepare, spine]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
     strategy:
