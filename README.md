@@ -31,7 +31,12 @@ flight payload (`"promoters":[{"…"}]`). Both are merged, so a page that drops 
 still yields its identifiers. Every person is stored unmasked with name, appointment date
 and status; an item that links nobody still writes one row with a null person and an
 `item_status` of `missing` / `no_people` / `error`.
-Rows are zstd Parquet, 2000 items per block, `d_b<block>.parquet`.
+Rows are zstd Parquet, 500 items per block, `d_b<block>.parquet`.
+`--repair N` reads every stored block, collects up to N items whose status is `error`, and
+re-fetches them into `d_r<n>.parquet`, so a fast-but-lossy pass is recoverable rather than
+final. In-flight width matters more than it looks: the same host answered 8 in flight with
+**zero** failures and 32 in flight with **three-quarters** of a block rejected, so the
+default is 10 per runner.
 
 **`job_e.py`** — id-range JSON detail worker.
 One GET per id. The whole response object is kept as `payload` and the scalars worth
@@ -97,6 +102,8 @@ wave can be widened without touching code:
 gh workflow run job_d.yml -f start_idx=0 -f end_idx=200000 -f slices=20
 # the remainder, same command shape
 gh workflow run job_d.yml -f start_idx=200000 -f end_idx=0 -f slices=20
+# recover items a lossy pass left behind
+gh workflow run job_d.yml -f repair=20000 -f slices=20
 ```
 
 `job_g.yml` takes `spine_pages` to (re)build its queue object first (`-1` skips it, `0`
