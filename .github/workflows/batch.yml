@@ -1,0 +1,56 @@
+name: Batch Sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_offset:
+        description: "Start offset"
+        required: true
+        default: "9357000"
+      end_offset:
+        description: "End offset"
+        required: true
+        default: "46720000"
+      shard_rows:
+        description: "Rows per shard"
+        required: true
+        default: "100000"
+      workers:
+        description: "Concurrent workers per runner"
+        required: true
+        default: "12"
+      limit:
+        description: "Rows per page"
+        required: true
+        default: "1000"
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install -q httpx pyarrow huggingface_hub
+      - name: Run shard
+        env:
+          TARGET_URL: ${{ secrets.TARGET_URL }}
+          API_KEY: ${{ secrets.API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_BUCKET: ${{ secrets.HF_BUCKET }}
+        run: |
+          python3 -u run.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices 20 \
+            --start-offset ${{ inputs.start_offset }} \
+            --end-offset ${{ inputs.end_offset }} \
+            --shard-rows ${{ inputs.shard_rows }} \
+            --workers ${{ inputs.workers }} \
+            --limit ${{ inputs.limit }}
