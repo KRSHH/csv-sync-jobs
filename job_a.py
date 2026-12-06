@@ -567,12 +567,12 @@ class Worker:
                 await asyncio.sleep(min(20, 1.0 * 2 ** attempt) + random.random())
         raise RuntimeError(last or "fetch failed")
 
-    async def fetch(self, item_id: str) -> tuple[list[dict[str, Any]], str]:
+    async def fetch(self, item_id: str) -> tuple[list[dict[str, Any]], str, int]:
         url = f"{self.base}/company/x/{item_id}"
         retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         status, html = await self._get(url)
         if status == 404:
-            return [], "not_found"
+            return [], "not_found", status
 
         overview = parse_overview(html)
         roster: list[dict[str, str]] = []
@@ -592,8 +592,8 @@ class Worker:
             url, retrieved_at, status,
         )
         if not rows:
-            return [], "no_persons"
-        return rows, "ok"
+            return [], "no_persons", status
+        return rows, "ok", status
 
     async def run(
         self,
@@ -659,7 +659,7 @@ class Worker:
             url = f"{self.base}/company/x/{item_id}"
             for round_no in (1, 2):
                 try:
-                    rows, kind = await self.fetch(item_id)
+                    rows, kind, code = await self.fetch(item_id)
                 except SoftBlock as exc:
                     self.stats.throttles += 1
                     if exc.terminal or round_no == 2:
@@ -683,9 +683,9 @@ class Worker:
                     self.stats.failed += 1
                     return empty_row(item_id, "error", url, 0, f"{type(exc).__name__}: {exc}"[:200])
                 if kind == "not_found":
-                    return empty_row(item_id, "not_found", url)
+                    return empty_row(item_id, "not_found", url, code)
                 if kind == "no_persons":
-                    return empty_row(item_id, "no_persons", url)
+                    return empty_row(item_id, "no_persons", url, code)
                 consume(offset, rows)
                 return {"__consumed__": True}
             return empty_row(item_id, "throttled", url)
@@ -789,7 +789,7 @@ def main() -> int:
             )
             for item_id in ids[args.slice_idx :: args.total_slices][: args.smoke]:
                 try:
-                    rows, kind = await worker.fetch(item_id)
+                    rows, kind, _ = await worker.fetch(item_id)
                 except Exception as exc:
                     print(f"[{TAG}] smoke fail {type(exc).__name__}: {exc}", flush=True)
                     continue
