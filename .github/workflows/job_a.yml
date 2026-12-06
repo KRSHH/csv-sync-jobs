@@ -19,6 +19,10 @@ on:
         description: "Request starts per second per runner"
         required: false
         default: "2.5"
+      runtime_sec:
+        description: "Hard stop for the crawl step"
+        required: false
+        default: "19000"
 
 concurrency:
   group: batch-a
@@ -72,4 +76,4 @@ jobs:
             --shard-items ${{ inputs.shard_items }} \
             --workers ${{ inputs.workers }} \
             --rps ${{ inputs.rps }} \
-            --max-runtime-sec 19000
+            --max-runtime-sec ${{ inputs.runtime_sec }}
