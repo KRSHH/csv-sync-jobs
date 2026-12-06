@@ -1,0 +1,108 @@
+name: Batch D
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_idx:
+        description: "First queue position (aligned down to a whole block)"
+        required: false
+        default: "0"
+      end_idx:
+        description: "Queue position to stop at (0 = end of queue)"
+        required: false
+        default: "200000"
+      slices:
+        description: "Number of runners"
+        required: false
+        default: "20"
+      shard_items:
+        description: "Items per output shard"
+        required: false
+        default: "2000"
+      workers:
+        description: "Concurrent requests per runner"
+        required: false
+        default: "32"
+      smoke:
+        description: "One runner, parse N items, upload nothing (0 = full run)"
+        required: false
+        default: "0"
+      runtime_sec:
+        description: "Hard stop for the crawl step"
+        required: false
+        default: "19000"
+
+concurrency:
+  group: batch-d
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      slices: ${{ steps.plan.outputs.slices }}
+    steps:
+      - id: plan
+        env:
+          SLICES: ${{ inputs.slices }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          smoke = int(os.environ["SMOKE"] or 0)
+          slices = 1 if smoke > 0 else max(1, int(os.environ["SLICES"] or 20))
+          print("slices=" + json.dumps(list(range(slices))))
+          PY
+
+  sync:
+    name: slice-${{ matrix.slice }}
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.prepare.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx pyarrow
+
+      - name: Smoke
+        if: inputs.smoke != '0'
+        env:
+          URL_D: ${{ secrets.URL_D }}
+          QUEUE_D: ${{ secrets.QUEUE_D }}
+          HF_BUCKET_D: ${{ secrets.HF_BUCKET_D }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 -u job_d.py \
+            --slice-idx 0 \
+            --total-slices 1 \
+            --workers "${{ inputs.workers }}" \
+            --smoke "$SMOKE"
+
+      - name: Run block set
+        if: inputs.smoke == '0'
+        env:
+          URL_D: ${{ secrets.URL_D }}
+          QUEUE_D: ${{ secrets.QUEUE_D }}
+          HF_BUCKET_D: ${{ secrets.HF_BUCKET_D }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_d.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices ${{ inputs.slices }} \
+            --start-idx ${{ inputs.start_idx }} \
+            --end-idx ${{ inputs.end_idx }} \
+            --shard-items ${{ inputs.shard_items }} \
+            --workers ${{ inputs.workers }} \
+            --max-runtime-sec ${{ inputs.runtime_sec }}

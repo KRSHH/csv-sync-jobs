@@ -1,0 +1,113 @@
+name: Batch E
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_id:
+        description: "First record id (aligned down to a whole block)"
+        required: false
+        default: "1"
+      end_id:
+        description: "Last record id (0 = max_id)"
+        required: false
+        default: "33173"
+      max_id:
+        description: "Upper bound of the id space"
+        required: false
+        default: "33173"
+      slices:
+        description: "Number of runners"
+        required: false
+        default: "8"
+      shard_items:
+        description: "Records per output shard"
+        required: false
+        default: "500"
+      workers:
+        description: "Concurrent requests per runner"
+        required: false
+        default: "8"
+      smoke:
+        description: "One runner, fetch N records, print, upload nothing (0 = full run)"
+        required: false
+        default: "0"
+      runtime_sec:
+        description: "Hard stop for the crawl step"
+        required: false
+        default: "19000"
+
+concurrency:
+  group: batch-e
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      slices: ${{ steps.plan.outputs.slices }}
+    steps:
+      - id: plan
+        env:
+          SLICES: ${{ inputs.slices }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          smoke = int(os.environ["SMOKE"] or 0)
+          slices = 1 if smoke > 0 else max(1, int(os.environ["SLICES"] or 8))
+          print("slices=" + json.dumps(list(range(slices))))
+          PY
+
+  sync:
+    name: slice-${{ matrix.slice }}
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.prepare.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx pyarrow
+
+      - name: Smoke
+        if: inputs.smoke != '0'
+        env:
+          URL_E: ${{ secrets.URL_E }}
+          HF_BUCKET_E: ${{ secrets.HF_BUCKET_E }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_e.py \
+            --slice-idx 0 \
+            --total-slices 1 \
+            --start-id "${{ inputs.start_id }}" \
+            --end-id "${{ inputs.end_id }}" \
+            --max-id "${{ inputs.max_id }}" \
+            --workers "${{ inputs.workers }}" \
+            --smoke "${{ inputs.smoke }}"
+
+      - name: Run block set
+        if: inputs.smoke == '0'
+        env:
+          URL_E: ${{ secrets.URL_E }}
+          HF_BUCKET_E: ${{ secrets.HF_BUCKET_E }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_e.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices ${{ inputs.slices }} \
+            --start-id ${{ inputs.start_id }} \
+            --end-id ${{ inputs.end_id }} \
+            --max-id ${{ inputs.max_id }} \
+            --shard-items ${{ inputs.shard_items }} \
+            --workers ${{ inputs.workers }} \
+            --max-runtime-sec ${{ inputs.runtime_sec }}

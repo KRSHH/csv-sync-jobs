@@ -1,0 +1,158 @@
+name: Batch G
+
+on:
+  workflow_dispatch:
+    inputs:
+      spine_pages:
+        description: "Rebuild the queue from N pages first (-1 = skip, 0 = every page)"
+        required: false
+        default: "-1"
+      slices:
+        description: "Number of runners"
+        required: false
+        default: "20"
+      shard_items:
+        description: "Records per output shard"
+        required: false
+        default: "100"
+      rps:
+        description: "Requests per second per runner"
+        required: false
+        default: "0.9"
+      smoke:
+        description: "One runner, probe every surface and read N records (0 = full run)"
+        required: false
+        default: "0"
+      runtime_sec:
+        description: "Hard stop for the crawl step"
+        required: false
+        default: "19000"
+
+concurrency:
+  group: batch-g
+  cancel-in-progress: false
+
+jobs:
+  spine:
+    name: spine
+    if: inputs.spine_pages != '-1'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx pyarrow cryptography
+
+      - name: Enumerate register
+        env:
+          URL_G: ${{ secrets.URL_G }}
+          PATH_G_SYSID: ${{ secrets.PATH_G_SYSID }}
+          PATH_G_CAPT: ${{ secrets.PATH_G_CAPT }}
+          PATH_G_LIST: ${{ secrets.PATH_G_LIST }}
+          PATH_G_VIEW: ${{ secrets.PATH_G_VIEW }}
+          PATH_G_ALT: ${{ secrets.PATH_G_ALT }}
+          PATH_G_COUNT: ${{ secrets.PATH_G_COUNT }}
+          KEY_G_SIGN: ${{ secrets.KEY_G_SIGN }}
+          KEY_G_ENC: ${{ secrets.KEY_G_ENC }}
+          CONFIG_G: ${{ secrets.CONFIG_G }}
+          QUEUE_G: ${{ secrets.QUEUE_G }}
+          HF_BUCKET_G: ${{ secrets.HF_BUCKET_G }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_g.py \
+            --spine-pages "${{ inputs.spine_pages }}" \
+            --rps "${{ inputs.rps }}" \
+            --max-runtime-sec 6800
+
+  prepare:
+    name: plan
+    needs: spine
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      slices: ${{ steps.plan.outputs.slices }}
+    steps:
+      - id: plan
+        env:
+          SLICES: ${{ inputs.slices }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          smoke = int(os.environ["SMOKE"] or 0)
+          slices = 1 if smoke > 0 else max(1, int(os.environ["SLICES"] or 20))
+          print("slices=" + json.dumps(list(range(slices))))
+          PY
+
+  sync:
+    name: slice-${{ matrix.slice }}
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.prepare.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx pyarrow cryptography
+
+      - name: Smoke
+        if: inputs.smoke != '0'
+        env:
+          URL_G: ${{ secrets.URL_G }}
+          PATH_G_SYSID: ${{ secrets.PATH_G_SYSID }}
+          PATH_G_CAPT: ${{ secrets.PATH_G_CAPT }}
+          PATH_G_LIST: ${{ secrets.PATH_G_LIST }}
+          PATH_G_VIEW: ${{ secrets.PATH_G_VIEW }}
+          PATH_G_ALT: ${{ secrets.PATH_G_ALT }}
+          PATH_G_COUNT: ${{ secrets.PATH_G_COUNT }}
+          KEY_G_SIGN: ${{ secrets.KEY_G_SIGN }}
+          KEY_G_ENC: ${{ secrets.KEY_G_ENC }}
+          CONFIG_G: ${{ secrets.CONFIG_G }}
+          QUEUE_G: ${{ secrets.QUEUE_G_SMOKE }}
+          HF_BUCKET_G: ${{ secrets.HF_BUCKET_G }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 -u job_g.py \
+            --slice-idx 0 \
+            --total-slices 1 \
+            --rps "${{ inputs.rps }}" \
+            --smoke "$SMOKE"
+
+      - name: Run block set
+        if: inputs.smoke == '0'
+        env:
+          URL_G: ${{ secrets.URL_G }}
+          PATH_G_SYSID: ${{ secrets.PATH_G_SYSID }}
+          PATH_G_CAPT: ${{ secrets.PATH_G_CAPT }}
+          PATH_G_LIST: ${{ secrets.PATH_G_LIST }}
+          PATH_G_VIEW: ${{ secrets.PATH_G_VIEW }}
+          PATH_G_ALT: ${{ secrets.PATH_G_ALT }}
+          PATH_G_COUNT: ${{ secrets.PATH_G_COUNT }}
+          KEY_G_SIGN: ${{ secrets.KEY_G_SIGN }}
+          KEY_G_ENC: ${{ secrets.KEY_G_ENC }}
+          CONFIG_G: ${{ secrets.CONFIG_G }}
+          QUEUE_G: ${{ secrets.QUEUE_G }}
+          HF_BUCKET_G: ${{ secrets.HF_BUCKET_G }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_g.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices ${{ inputs.slices }} \
+            --shard-items ${{ inputs.shard_items }} \
+            --rps "${{ inputs.rps }}" \
+            --max-runtime-sec ${{ inputs.runtime_sec }}

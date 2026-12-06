@@ -1,0 +1,106 @@
+name: Batch F
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_pages:
+        description: "Last page of the register"
+        required: false
+        default: "43075"
+      slices:
+        description: "Number of runners"
+        required: false
+        default: "20"
+      pages_per_shard:
+        description: "Pages per output shard"
+        required: false
+        default: "50"
+      workers:
+        description: "Concurrent requests per runner"
+        required: false
+        default: "8"
+      smoke:
+        description: "One runner, parse one page, print, upload nothing (0 = full run)"
+        required: false
+        default: "0"
+      start_page:
+        description: "Page used by the smoke check"
+        required: false
+        default: "1"
+      runtime_sec:
+        description: "Hard stop for the crawl step"
+        required: false
+        default: "19000"
+
+concurrency:
+  group: batch-f
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      slices: ${{ steps.plan.outputs.slices }}
+    steps:
+      - id: plan
+        env:
+          SLICES: ${{ inputs.slices }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          smoke = int(os.environ["SMOKE"] or 0)
+          slices = 1 if smoke > 0 else max(1, int(os.environ["SLICES"] or 20))
+          print("slices=" + json.dumps(list(range(slices))))
+          PY
+
+  sync:
+    name: slice-${{ matrix.slice }}
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.prepare.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx pyarrow beautifulsoup4 lxml
+
+      - name: Smoke
+        if: inputs.smoke != '0'
+        env:
+          URL_F: ${{ secrets.URL_F }}
+          HF_BUCKET_F: ${{ secrets.HF_BUCKET_F }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_f.py \
+            --slice-idx 0 \
+            --total-slices 1 \
+            --max-pages "${{ inputs.max_pages }}" \
+            --start-page "${{ inputs.start_page }}" \
+            --workers "${{ inputs.workers }}" \
+            --smoke 1
+
+      - name: Run block set
+        if: inputs.smoke == '0'
+        env:
+          URL_F: ${{ secrets.URL_F }}
+          HF_BUCKET_F: ${{ secrets.HF_BUCKET_F }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_f.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices ${{ inputs.slices }} \
+            --max-pages "${{ inputs.max_pages }}" \
+            --pages-per-shard "${{ inputs.pages_per_shard }}" \
+            --workers "${{ inputs.workers }}" \
+            --max-runtime-sec ${{ inputs.runtime_sec }}
