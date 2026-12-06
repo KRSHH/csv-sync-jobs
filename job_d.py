@@ -320,6 +320,9 @@ class Worker:
         self.blocked_streak = 0
         self.deadline = 0.0
         self.client: httpx.AsyncClient | None = None
+        # Held for one request only, never across a backoff sleep: a throttled
+        # item must not occupy a slot that another item could use right now.
+        self.slots = asyncio.Semaphore(workers)
 
     def headers(self) -> dict[str, str]:
         return {
@@ -340,7 +343,8 @@ class Worker:
             if time.time() >= self.deadline:
                 raise Stop()
             try:
-                response = await self.client.get(url, headers=self.headers())
+                async with self.slots:
+                    response = await self.client.get(url, headers=self.headers())
                 code = response.status_code
                 self.stats.bytes += len(response.content)
                 if code in (408, 425, 429, 500, 502, 503, 504):
@@ -433,12 +437,10 @@ class Worker:
         planned = sum(len(items) for _, items in blocks)
         print(f"[{TAG}] blocks={len(blocks)} items={planned} workers={self.workers}", flush=True)
 
-        semaphore = asyncio.Semaphore(self.workers)
         written = 0
 
         async def bound(item: tuple[str, int], block_no: int) -> tuple[int, list[dict[str, Any]]]:
-            async with semaphore:
-                return block_no, await self.one(*item)
+            return block_no, await self.one(*item)
 
         for block_no, items in blocks:
             if self.stop or time.time() >= self.deadline:

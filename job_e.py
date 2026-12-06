@@ -244,6 +244,8 @@ class Worker:
         self.blocked_streak = 0
         self.deadline = 0.0
         self.client: httpx.AsyncClient | None = None
+        # One request holds a slot; a backoff sleep never does.
+        self.slots = asyncio.Semaphore(workers)
 
     async def fetch(self, item_id: int) -> dict[str, Any]:
         assert self.client is not None
@@ -256,14 +258,15 @@ class Worker:
             await self.pace.wait()
             started = time.monotonic()
             try:
-                response = await self.client.get(
-                    url,
-                    headers={
-                        "User-Agent": UA,
-                        "Accept": "application/json, text/plain, */*",
-                        "Referer": self.base + "/",
-                    },
-                )
+                async with self.slots:
+                    response = await self.client.get(
+                        url,
+                        headers={
+                            "User-Agent": UA,
+                            "Accept": "application/json, text/plain, */*",
+                            "Referer": self.base + "/",
+                        },
+                    )
                 code = response.status_code
                 self.stats.bytes += len(response.content)
                 if code in (408, 425, 429, 500, 502, 503, 504):
@@ -343,11 +346,8 @@ class Worker:
         print(f"[{TAG}] blocks={len(blocks)} ids={planned} workers={self.workers}", flush=True)
         written = 0
 
-        semaphore = asyncio.Semaphore(self.workers)
-
         async def bound(item_id: int) -> dict[str, Any]:
-            async with semaphore:
-                return await self.fetch(item_id)
+            return await self.fetch(item_id)
 
         for block_no, ids in blocks:
             if self.stop or time.time() >= self.deadline:

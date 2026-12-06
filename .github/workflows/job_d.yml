@@ -18,7 +18,7 @@ on:
       shard_items:
         description: "Items per output shard"
         required: false
-        default: "2000"
+        default: "500"
       workers:
         description: "Concurrent requests per runner"
         required: false

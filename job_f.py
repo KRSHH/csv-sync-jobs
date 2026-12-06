@@ -269,6 +269,8 @@ class Worker:
         self.last_page = 0
         self.total = 0
         self.client: httpx.AsyncClient | None = None
+        # One request holds a slot; a backoff sleep never does.
+        self.slots = asyncio.Semaphore(workers)
 
     async def fetch(self, page: int) -> tuple[list[dict[str, Any]], int]:
         assert self.client is not None
@@ -281,15 +283,16 @@ class Worker:
             await self.pace.wait()
             started = time.monotonic()
             try:
-                response = await self.client.get(
-                    url,
-                    headers={
-                        "User-Agent": UA,
-                        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
-                        "Accept-Language": "en-US,en;q=0.9",
-                        "Referer": self.base,
-                    },
-                )
+                async with self.slots:
+                    response = await self.client.get(
+                        url,
+                        headers={
+                            "User-Agent": UA,
+                            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                            "Accept-Language": "en-US,en;q=0.9",
+                            "Referer": self.base,
+                        },
+                    )
                 code = response.status_code
                 took = time.monotonic() - started
                 self.stats.bytes += len(response.content)
@@ -374,12 +377,9 @@ class Worker:
         print(f"[{TAG}] blocks={len(blocks)} pages={planned} workers={self.workers}", flush=True)
         written = 0
 
-        semaphore = asyncio.Semaphore(self.workers)
-
         async def bound(page: int) -> tuple[int, list[dict[str, Any]]]:
-            async with semaphore:
-                rows, _ = await self.fetch(page)
-                return page, rows
+            rows, _ = await self.fetch(page)
+            return page, rows
 
         for block_no, pages in blocks:
             if self.stop or time.time() >= self.deadline:
