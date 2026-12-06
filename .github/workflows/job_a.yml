@@ -1,0 +1,75 @@
+name: Batch A
+
+on:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: "Parse N items per shard and upload nothing (0 = full run)"
+        required: false
+        default: "0"
+      shard_items:
+        description: "Items per output shard"
+        required: false
+        default: "1000"
+      workers:
+        description: "Concurrent requests per runner"
+        required: false
+        default: "4"
+      rps:
+        description: "Request starts per second per runner"
+        required: false
+        default: "2.5"
+
+concurrency:
+  group: batch-a
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: shard-${{ matrix.slice }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx pyarrow beautifulsoup4 lxml
+
+      - name: Smoke parse
+        if: inputs.smoke != '0'
+        env:
+          URL_A: ${{ secrets.URL_A }}
+          HF_BUCKET_A: ${{ secrets.HF_BUCKET_A }}
+          QUEUE_A: ${{ secrets.QUEUE_A }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_a.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices 16 \
+            --workers ${{ inputs.workers }} \
+            --rps ${{ inputs.rps }} \
+            --smoke ${{ inputs.smoke }}
+
+      - name: Run shard
+        if: inputs.smoke == '0'
+        env:
+          URL_A: ${{ secrets.URL_A }}
+          HF_BUCKET_A: ${{ secrets.HF_BUCKET_A }}
+          QUEUE_A: ${{ secrets.QUEUE_A }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_a.py \
+            --slice-idx ${{ matrix.slice }} \
+            --total-slices 16 \
+            --shard-items ${{ inputs.shard_items }} \
+            --workers ${{ inputs.workers }} \
+            --rps ${{ inputs.rps }} \
+            --max-runtime-sec 19000
