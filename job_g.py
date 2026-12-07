@@ -476,6 +476,10 @@ class Worker:
                 except Refused:
                     refused = True
                     continue
+                except Exception:
+                    # A dropped keep-alive is not a refusal; let the outer
+                    # attempt loop retry the item instead of killing the slice.
+                    continue
                 if status == 404:
                     best = best or [error_row(item, "missing", 404)]
                     continue
@@ -531,6 +535,10 @@ class Worker:
                     self.stop = True
                     complete = False
                     break
+                except Exception:
+                    self.stats.failed += 1
+                    self.stats.items += 1
+                    rows.append(error_row(item, "error", 0, "worker exception"))
                 if self.stats.items % 25 == 0:
                     elapsed = time.time() - started
                     print(
