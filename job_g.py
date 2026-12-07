@@ -162,6 +162,14 @@ def find_int(node: Any, key: str, depth: int = 0) -> int:
     return 0
 
 
+def _first(node: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        value = node.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 def _text(value: Any) -> str | None:
     if value is None:
         return None
@@ -169,15 +177,24 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+ROLE_KEYS = ("role", "designation", "position", "post")
+
+
 def _members(record: dict[str, Any], fm: FieldMap) -> list[dict[str, Any]]:
     block = record.get(fm.members)
     if isinstance(block, list):
         return [entry for entry in block if isinstance(entry, dict)]
+    # Structural fallback. The role key is checked against every spelling a
+    # roster uses, because a single wrong guess ("role" on a surface that says
+    # "designation") returns [] and gets banked as a genuine thin record.
+    wanted = {fm.member_role, *ROLE_KEYS}
     for value in record.values():
         if isinstance(value, list) and value and isinstance(value[0], dict):
             keys = set(value[0])
-            if len(keys) <= 4 and any(
-                isinstance(entry.get(fm.member_role), str) for entry in value[:3]
+            if len(keys) <= 5 and any(
+                isinstance(entry.get(key), str)
+                for entry in value[:3]
+                for key in wanted
             ):
                 return [entry for entry in value if isinstance(entry, dict)]
     return []
@@ -384,8 +401,8 @@ def record_rows(
     for index, member in enumerate(members):
         row = dict(base)
         row["member_index"] = index
-        row["member_name"] = _text(member.get(fm.member_name))
-        row["member_role"] = _text(member.get(fm.member_role))
+        row["member_name"] = _text(_first(member, (fm.member_name, "name", "memberName")))
+        row["member_role"] = _text(_first(member, (fm.member_role, *ROLE_KEYS)))
         rows.append(row)
     return rows
 
@@ -466,6 +483,7 @@ class Worker:
             attempts += 1
             best: list[dict[str, Any]] | None = None
             refused = False
+            full_refused = False
             for path, label in ((self.path_view, "full"), (self.path_alt, "thin")):
                 if not path:
                     continue
@@ -475,6 +493,8 @@ class Worker:
                     )
                 except Refused:
                     refused = True
+                    if label == "full":
+                        full_refused = True
                     continue
                 except Exception:
                     # A dropped keep-alive is not a refusal; let the outer
@@ -497,6 +517,13 @@ class Worker:
                 if rows[0]["record_status"] == "ok":
                     self.refused_streak = 0
                     return rows
+                # A memberless answer only means "this NGO has no members" when
+                # the surface that actually carries members answered. A member
+                # sketch from the alternate surface, taken while the primary was
+                # refused, must never be written: it is indistinguishable from a
+                # real thin record and would be permanent. Retry instead.
+                if label == "thin" and full_refused:
+                    continue
                 best = best or rows
             if best is not None:
                 return best
