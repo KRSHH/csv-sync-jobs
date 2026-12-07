@@ -41,7 +41,7 @@ on:
         default: "19000"
 
 concurrency:
-  group: batch-g
+  group: batch-g-${{ inputs.spine_part_idx }}
   cancel-in-progress: false
 
 jobs:
