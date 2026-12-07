@@ -567,16 +567,29 @@ class Worker:
     # spine
     # ------------------------------------------------------------------ #
     async def spine(self, pages: int, size: int, destination: str) -> list[tuple[str, str, str]]:
-        """Enumerate the register into a queue object and return it."""
+        """Enumerate the register into a queue object and return it.
+
+        A previous partial queue is merged first, so a transient disconnect
+        never discards finished pages.  The destination is rewritten only
+        when every requested page was read; anything short of that raises and
+        leaves the old object untouched.
+        """
         collected: dict[str, tuple[str, str, str]] = {}
+        if destination and not self.args.dry_run:
+            existing = load_queue(destination)
+            for item in existing:
+                collected[item[0]] = item
+            if existing:
+                print(f"[{TAG}] spine resumed with {len(existing)} queued ids", flush=True)
         page = 0
         total_pages = 0
         while True:
             if pages and page >= pages:
                 break
-            if time.time() >= self.deadline:
-                break
             if total_pages and page >= total_pages:
+                break
+            if time.time() >= self.deadline:
+                print(f"[{TAG}] spine deadline at page={page}", flush=True)
                 break
             attempts = 0
             while True:
@@ -622,12 +635,19 @@ class Worker:
                         raise Stop()
                     await self.pause(str(exc))
                 except Exception as exc:
-                    if attempts >= 3:
-                        print(f"[{TAG}] spine page={page} giving up: {exc}", flush=True)
-                        total_pages = page
-                        break
-                    await asyncio.sleep(2.0 * attempts)
+                    if attempts >= 8:
+                        print(
+                            f"[{TAG}] spine page={page} failed after {attempts}: "
+                            f"{type(exc).__name__}",
+                            flush=True,
+                        )
+                        raise RuntimeError(f"spine_page_{page}_failed")
+                    await asyncio.sleep(min(30.0, 2.0 * attempts) + random.random())
             page += 1
+
+        expected = pages if pages else total_pages
+        if not expected or page < expected:
+            raise RuntimeError(f"spine_incomplete pages={page}/{expected}")
 
         items = list(collected.values())
         if items and destination and not self.args.dry_run:
