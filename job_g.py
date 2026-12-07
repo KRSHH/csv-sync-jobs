@@ -581,10 +581,13 @@ class Worker:
                 collected[item[0]] = item
             if existing:
                 print(f"[{TAG}] spine resumed with {len(existing)} queued ids", flush=True)
-        page = 0
+        page = self.args.spine_start
+        end = self.args.spine_end
         total_pages = 0
         while True:
             if pages and page >= pages:
+                break
+            if end and page >= end:
                 break
             if total_pages and page >= total_pages:
                 break
@@ -645,7 +648,7 @@ class Worker:
                     await asyncio.sleep(min(30.0, 2.0 * attempts) + random.random())
             page += 1
 
-        expected = pages if pages else total_pages
+        expected = end if end else (pages if pages else total_pages)
         if not expected or page < expected:
             raise RuntimeError(f"spine_incomplete pages={page}/{expected}")
 
@@ -806,6 +809,9 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=45.0)
     parser.add_argument("--max-runtime-sec", type=int, default=19_000)
     parser.add_argument("--spine-pages", type=int, default=-1, help="0 = every page, -1 = off")
+    parser.add_argument("--spine-start", type=int, default=0)
+    parser.add_argument("--spine-end", type=int, default=0)
+    parser.add_argument("--spine-part-idx", type=int, default=-1)
     parser.add_argument("--smoke", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -813,6 +819,12 @@ def main() -> int:
     TAG = f"g{args.slice_idx:02d}"
     bucket = os.environ["HF_BUCKET_G"].strip()
     queue_uri = os.environ["QUEUE_G"].strip()
+    spine_dest = queue_uri
+    if args.spine_part_idx >= 0:
+        parts = os.environ.get("QUEUE_G_PARTS", "").strip()
+        if not parts:
+            raise SystemExit("QUEUE_G_PARTS missing for a spine part")
+        spine_dest = f"{parts.rstrip('/')}/g_spine_{args.spine_part_idx:02d}.txt.gz"
 
     async def go() -> int:
         worker = Worker(args)
@@ -821,7 +833,7 @@ def main() -> int:
             if args.smoke:
                 return await smoke(worker, args.smoke, queue_uri, args.page_size)
             if args.spine_pages >= 0:
-                await worker.spine(args.spine_pages, args.page_size, queue_uri)
+                await worker.spine(args.spine_pages, args.page_size, spine_dest)
                 return 0
             items = load_queue(queue_uri)
             if not items:

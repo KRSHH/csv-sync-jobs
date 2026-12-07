@@ -7,6 +7,18 @@ on:
         description: "Rebuild the queue from N pages first (-1 = skip, 0 = every page)"
         required: false
         default: "-1"
+      spine_start:
+        description: "First page of this enumeration shard (0 = start)"
+        required: false
+        default: "0"
+      spine_end:
+        description: "Page to stop at for this shard (0 = until the end)"
+        required: false
+        default: "0"
+      spine_part_idx:
+        description: "Shard index for a split enumeration (-1 = write the main queue)"
+        required: false
+        default: "-1"
       slices:
         description: "Number of runners"
         required: false
@@ -64,11 +76,15 @@ jobs:
           KEY_G_ENC: ${{ secrets.KEY_G_ENC }}
           CONFIG_G: ${{ secrets.CONFIG_G }}
           QUEUE_G: ${{ secrets.QUEUE_G }}
+          QUEUE_G_PARTS: ${{ secrets.QUEUE_G_PARTS }}
           HF_BUCKET_G: ${{ secrets.HF_BUCKET_G }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python3 -u job_g.py \
             --spine-pages "${{ inputs.spine_pages }}" \
+            --spine-start "${{ inputs.spine_start }}" \
+            --spine-end "${{ inputs.spine_end }}" \
+            --spine-part-idx "${{ inputs.spine_part_idx }}" \
             --rps "${{ inputs.rps }}" \
             --max-runtime-sec 6800
 
