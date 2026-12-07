@@ -728,12 +728,9 @@ async def smoke(base: str, queue: list[tuple[str, int]], args: argparse.Namespac
         people += len(ids)
         unmasked += sum(1 for value in ids if re.fullmatch(r"\d{8}", value) and "*" not in value)
         seen.update(ids)
-        sample = [(row["person_name"], row["appointment_date"], row["person_status"])
-                  for row in rows[:3] if row["person_id"]]
         print(
-            f"[{TAG}] smoke {item_id} status={rows[0]['item_status']} "
-            f"http={rows[0]['http_status']} people={len(ids)} "
-            f"item={rows[0]['item_name']!r} sample={sample}",
+            f"[{TAG}] smoke status={rows[0]['item_status']} "
+            f"http={rows[0]['http_status']} people={len(ids)}",
             flush=True,
         )
     await worker.client.aclose()

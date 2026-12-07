@@ -776,11 +776,9 @@ async def smoke(worker: Worker, count: int, queue_uri: str, page_size: int) -> i
         if head["record_status"] == "ok":
             good += 1
         print(
-            f"[{TAG}] SMOKE {item[0]} record={head['record_status']} "
+            f"[{TAG}] SMOKE record record={head['record_status']} "
             f"surface={head['surface']} members={len(named)} "
-            f"item={head['item_name']!r} "
-            f"roles={[row['member_role'] for row in named[:4]]} "
-            f"names={[row['member_name'] for row in named[:3]]}",
+            f"roles={[row['member_role'] for row in named[:4]]}",
             flush=True,
         )
 

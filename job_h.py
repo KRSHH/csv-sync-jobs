@@ -153,9 +153,8 @@ async def smoke(worker: "Worker", count: int) -> int:
         if ok:
             sizes.append(len(body))
         print(
-            f"[{TAG}] SMOKE row={row['row_no']} case={row['case_no']!r} "
-            f"date={row['order_date']} pdf_http={status} magic={magic[:5]!r} "
-            f"bytes={len(body)}",
+            f"[{TAG}] SMOKE row={row['row_no']} pdf_http={status} "
+            f"magic={magic[:5]!r} bytes={len(body)}",
             flush=True,
         )
     verdict = good == len(picked) and good > 0
