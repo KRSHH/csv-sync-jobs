@@ -1,0 +1,103 @@
+name: Batch H
+
+on:
+  workflow_dispatch:
+    inputs:
+      panels:
+        description: "Number of runners (one panel each)"
+        required: false
+        default: "20"
+      shard_items:
+        description: "Rows per output shard"
+        required: false
+        default: "200"
+      rps:
+        description: "Requests per second per runner"
+        required: false
+        default: "1.0"
+      smoke:
+        description: "Fetch N orders per runner and verify PDFs (0 = full run)"
+        required: false
+        default: "0"
+      runtime_sec:
+        description: "Hard stop for the crawl step"
+        required: false
+        default: "19000"
+
+concurrency:
+  group: batch-h
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      slices: ${{ steps.plan.outputs.slices }}
+    steps:
+      - id: plan
+        env:
+          PANELS: ${{ inputs.panels }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          smoke = int(os.environ["SMOKE"] or 0)
+          requested = max(1, int(os.environ["PANELS"] or 20))
+          slices = requested
+          print("slices=" + json.dumps(list(range(slices))))
+          PY
+
+  sync:
+    name: panel-${{ matrix.slice }}
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.prepare.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -q "huggingface_hub[cli]" httpx pyarrow
+
+      - name: Smoke
+        if: inputs.smoke != '0'
+        env:
+          URL_H: ${{ secrets.URL_H }}
+          PATH_H_LIST: ${{ secrets.PATH_H_LIST }}
+          PATH_H_PDF: ${{ secrets.PATH_H_PDF }}
+          PANELS_H: ${{ secrets.PANELS_H }}
+          DATES_H: ${{ secrets.DATES_H }}
+          HF_BUCKET_H: ${{ secrets.HF_BUCKET_H }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          python3 -u job_h.py \
+            --panel-idx ${{ matrix.slice }} \
+            --rps "${{ inputs.rps }}" \
+            --smoke "$SMOKE"
+
+      - name: Run panel
+        if: inputs.smoke == '0'
+        env:
+          URL_H: ${{ secrets.URL_H }}
+          PATH_H_LIST: ${{ secrets.PATH_H_LIST }}
+          PATH_H_PDF: ${{ secrets.PATH_H_PDF }}
+          PANELS_H: ${{ secrets.PANELS_H }}
+          DATES_H: ${{ secrets.DATES_H }}
+          HF_BUCKET_H: ${{ secrets.HF_BUCKET_H }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -u job_h.py \
+            --panel-idx ${{ matrix.slice }} \
+            --shard-items ${{ inputs.shard_items }} \
+            --rps "${{ inputs.rps }}" \
+            --runtime-sec ${{ inputs.runtime_sec }}
