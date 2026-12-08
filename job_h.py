@@ -95,14 +95,14 @@ def hf(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["hf", *args], capture_output=True, text=True)
 
 
-def list_shards(bucket: str) -> set[int]:
+def list_shards(bucket: str, panel_idx: int) -> set[int]:
     result = hf("buckets", "list", bucket.rstrip("/"), "--format", "quiet")
     if result.returncode != 0:
-        print(f"[{TAG}] list failed: {result.stderr.strip()[-200:]}", flush=True)
-        return set()
+        raise RuntimeError(f"checkpoint list failed (exit {result.returncode})")
     done: set[int] = set()
+    name = re.compile(rf"h_p{panel_idx:02d}_(\d{{4}})\.parquet")
     for line in result.stdout.splitlines():
-        match = re.fullmatch(r"h_p\d{2}_(\d{4})\.parquet", Path(line.strip()).name)
+        match = name.fullmatch(Path(line.strip()).name)
         if match:
             done.add(int(match.group(1)))
     return done
@@ -331,10 +331,10 @@ class Worker:
         )
         if not rows:
             print(f"[{TAG}] empty listing; nothing written", flush=True)
-            return 0
+            return 0 if self.stats.listing_status == 200 else 2
 
         bucket = os.environ["HF_BUCKET_H"].strip()
-        done = list_shards(bucket)
+        done = list_shards(bucket, self.args.panel_idx)
         size = max(1, self.args.shard_items)
         chunks = [rows[i : i + size] for i in range(0, len(rows), size)]
         written = 0
